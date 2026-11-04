@@ -1,0 +1,29 @@
+# Create a folder to store the audits cleanly
+$ExportPath = "C:\Users\$env:USERNAME\Desktop\GroupAudits"
+New-Item -ItemType Directory -Path $ExportPath -Force | Out-Null
+
+# Grab all your targeted groups
+$Groups = Get-MgGroup -Filter "startsWith(displayName, 'GROUP_NAME')" -All
+
+foreach ($Group in $Groups) {
+    Write-Host "Auditing group: $($Group.DisplayName)..." -ForegroundColor Cyan
+    
+    # Correctly retrieve members and match them up by their unique IDs
+    $Members = Get-MgGroupMember -GroupId $Group.Id -All
+    
+    $UserList = foreach ($Member in $Members) {
+        # Only grab actual user objects (skips nested groups or service principals)
+        if ($Member.AdditionalProperties["@odata.type"] -eq "#microsoft.graph.user") {
+            Get-MgUser -UserId $Member.Id -Select "displayName,userPrincipalName,mail"
+        }
+    }
+    
+    # Export cleanly to your desktop if members exist
+    if ($UserList) {
+        $SanitizedName = $Group.DisplayName -replace '[\\/:*?"<>|]', '_'
+        $UserList | Select-Object DisplayName, UserPrincipalName, Mail | 
+            Export-Csv -Path "$ExportPath\$SanitizedName`_Members.csv" -NoTypeInformation
+    }
+}
+
+Write-Host "Finished! Check your Desktop for the 'GroupAudits' folder." -ForegroundColor Green
