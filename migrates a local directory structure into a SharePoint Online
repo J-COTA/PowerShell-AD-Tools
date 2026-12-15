@@ -1,0 +1,48 @@
+# Import PnP PowerShell and stop immediately if missing
+Import-Module PnP.PowerShell -ErrorAction Stop
+
+# Connect to your archive SharePoint site
+$SiteUrl = "https://<tenant>about:sanitized<sitename>"
+$ClientId = "<YOUR-CLIENT-ID>"
+Connect-PnPOnline -Url $SiteUrl -Interactive -ClientId $ClientId -ErrorAction Stop
+
+$LocalRoot = "C:\Temp\SharePoint"
+$TargetLibrary = "Shared Documents"
+$LogFile = "C:\Temp\FO-Archive\UploadErrors.csv"
+
+# Remove old error log if it exists so you only see fresh results
+if (Test-Path $LogFile) {
+    Remove-Item $LogFile -Force
+}
+
+Get-ChildItem -Path $LocalRoot -Recurse -File | ForEach-Object {
+    try {
+        # Calculate relative folder path
+        $RelativeDir = $_.DirectoryName.Substring($LocalRoot.Length).TrimStart('\').Replace('\', '/')
+        $TargetFolder = if ($RelativeDir) { "$TargetLibrary/$RelativeDir" } else { $TargetLibrary }
+
+        # 1. Pre-create nested folders safely
+        $null = Resolve-PnPFolder -SiteRelativePath $TargetFolder -ErrorAction Stop
+
+        # 2. Upload the file (overwrites if already uploaded)
+        $UploadedFile = Add-PnPFile -Path $_.FullName -Folder $TargetFolder -ErrorAction Stop
+
+        # 3. Explicitly retrieve the SharePoint list item to get a valid Identity
+        $ListItem = Get-PnPFile -Url $UploadedFile.ServerRelativeUrl -AsListItem -ErrorAction Stop
+
+        # 4. Stamp original dates without creating a new version
+        Set-PnPListItem -List $TargetLibrary -Identity $ListItem.Id -Values @{
+            "Modified" = $_.LastWriteTime.ToUniversalTime()
+            "Created"  = $_.LastWriteTime.ToUniversalTime()
+        } -UpdateType UpdateOverwriteVersion -ErrorAction Stop
+
+        Write-Host "Uploaded & Dated: $TargetFolder/$($_.Name)" -ForegroundColor Green
+    }
+    catch {
+        Write-Warning "Failed: $($_.FullName) - $($_.Exception.Message)"
+        [PSCustomObject]@{
+            FilePath = $_.FullName
+            Error    = $_.Exception.Message
+        } | Export-Csv -Path $LogFile -NoTypeInformation -Append
+    }
+}
